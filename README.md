@@ -1,283 +1,232 @@
-# Krave 4
+# Kili 2.1 Flash
 
-Open-source Mixture-of-Experts (MoE) LLM inference stack.
-671B total parameters · 37B activated per token · Multi-head Latent Attention (MLA) · FP8 / BF16 mixed precision.
+Open-source MoE LLM framework for training, aligning, evaluating, and deploying frontier language models.
 
-**Repository:** https://github.com/kraveorg/krave-4
+## Architecture
 
----
+- **Parameters**: 671B total / 37B activated per token (MoE)
+- **Attention**: Multi-head Latent Attention (MLA) with YaRN positional scaling
+- **Context**: Up to 128K tokens native
+- **Precision**: BF16 / FP8 mixed (Triton block-wise quantization)
+- **Training**: Full pre-training, fine-tuning, DPO alignment, reward modeling
+- **Tokenizer**: Custom BPE/Unigram/Hybrid tokenizer with 128K+ vocab
 
-## Table of Contents
+## Modules
 
-1. [Architecture](#1-architecture)
-2. [Platform Support](#2-platform-support)
-3. [Hardware Requirements](#3-hardware-requirements)
-4. [Quick Start](#4-quick-start)
-5. [Supported Weight Sources](#5-supported-weight-sources)
-6. [Inference Frameworks](#6-inference-frameworks)
-7. [Python API](#7-python-api)
-8. [Project Structure](#8-project-structure)
-9. [License](#9-license)
+### Inference (`inference/`)
+MoE Transformer inference with multi-GPU tensor parallelism, FP8 Triton kernels, and streaming generation.
 
----
+### Tokenizer (`tokenizer/`)
+State-of-the-art tokenizer framework:
+- **BPE**, **Unigram**, and **Hybrid** modes
+- GPT-4 split pattern with Unicode normalization (NFKC/NFC/NFD/NFKD)
+- CJK character splitting, byte fallback, 128K+ vocab support
+- Chat template support (ChatML, Kili native)
+- Binary serialization for fast loading
+- Train from raw text, files, directories, or iterators
 
-## 1. Architecture
+### Training (`training/`)
+Full pre-training and fine-tuning pipeline:
+- **Optimizers**: AdamW, Lion, Adafactor, SGD with weight decay separation
+- **Schedulers**: Cosine, Linear, WSD, Inverse Sqrt, OneCycle, Constant
+- **Parallelism**: DDP, FSDP, Tensor Parallel, Pipeline Parallel, 3D Parallel
+- **Mixed precision**: BF16, FP16, FP8, FP32
+- **Gradient checkpointing** and **activation offloading**
+- **Multi-Token Prediction** (MTP) training objective
+- **Streaming datasets** for large-scale pre-training
+- **Checkpoint management** with rotation, best/latest symlinks, safetensors export
 
-| Feature | Detail |
-|---|---|
-| Attention | Multi-head Latent Attention (MLA) — low-rank KV-cache compression |
-| Routing | Auxiliary-loss-free load balancing |
-| Training objective | Multi-Token Prediction (MTP) |
-| Positional encoding | YaRN rotary scaling — extended context beyond pre-training length |
-| Precision | BF16 / FP8 block-wise via custom Triton kernels |
-| Parallelism | Tensor + pipeline via `torch.distributed` — NCCL on Linux, Gloo on Windows |
-| Context window | 128 000 tokens (native) |
+### Scaling (`scaling/`)
+Big model infrastructure:
+- Tensor/Pipeline/Data/Expert parallel group initialization
+- `TensorParallelLinear` and `PipelineStage` modules
+- Memory estimation and tracking
+- CPU offloading with async prefetch streams
+- NVMe offloading for parameter overflow
+- Activation checkpoint wrappers
 
----
+### Alignment (`alignment/`)
+Post-training alignment:
+- **DPO** (Direct Preference Optimization) with sigmoid, hinge, and IPO loss variants
+- **Reward modeling** with configurable backbone freezing/unfreezing
+- Reference-free DPO support
+- Label smoothing
 
-## 2. Platform Support
+### Evaluation (`evaluation/`)
+Comprehensive evaluation harness:
+- **Perplexity**, **BLEU**, **ROUGE-L**, **exact match**, **F1**, **accuracy**
+- Bits-per-byte, pass@k, tokens-per-second metrics
+- Generation and classification evaluation modes
+- JSON result export
 
-| Platform | Status | Backend |
-|---|---|---|
-| Linux | Full support | NCCL (multi-GPU) |
-| Windows | Full support | Gloo (multi-GPU) |
-| macOS | CPU / MPS only | Gloo |
+### Engine (`engine.py`)
+High-level inference API with batch generation, streaming, interactive chat, and VRAM estimation.
 
----
+## Supported Weight Families
 
-## 3. Hardware Requirements
+| Family   | Models                                          | License    |
+|----------|------------------------------------------------|------------|
+| DeepSeek | V4-Pro, V4-Flash, V3.2-Speciale, V3.2, V3     | MIT        |
+| Qwen     | Qwen3.5-72B, Qwen3-235B, Qwen3-32B, Qwen3-30B | Apache 2.0 |
+| Gemma    | Gemma 4 (31B, 26B-MoE, 4B), Gemma 3           | Apache 2.0 |
+| LLaMA    | Llama 4 Scout, Maverick, Behemoth, 3.3-70B     | Community  |
+| Mistral  | Large-675B, Medium-128B, Small-24B, Magistral  | Apache 2.0 |
+| Phi      | Phi-4 reasoning, multimodal, mini              | MIT        |
 
-| Setup | Hardware |
-|---|---|
-| Minimum | 8x A100 80 GB (BF16) or 4x H100 80 GB (FP8) |
-| Recommended | 2 nodes x 8x H100 80 GB |
-| Software | CUDA 12.x · Python 3.12 · PyTorch 2.4.1 · Triton 3.0.0 |
+## Quick Start
 
----
-
-## 4. Quick Start
-
-### Install
-
+### Info & Environment Check
 ```bash
-git clone https://github.com/kraveorg/krave-4.git
-cd krave-4/inference
-pip install -r requirements.txt
+python main.py info
+python main.py check
 ```
 
-### Convert weights
-
+### Train a Tokenizer
 ```bash
-python convert.py \
-    --hf-ckpt-path  /data/hf_weights \
-    --save-path     /data/krave_weights \
-    --n-experts     256 \
-    --model-parallel 8 \
-    --family        deepseek
+python main.py tokenizer train --data ./corpus --output ./my_tokenizer --vocab-size 128000 --mode bpe
+python main.py tokenizer test --path ./my_tokenizer --text "Hello world"
+python main.py tokenizer info --path ./my_tokenizer
 ```
 
-Supported `--family` values: `deepseek` · `qwen` · `llama` · `gemma` · `mistral` · `phi`
-
-### Interactive inference (Linux)
-
+### Convert Weights
 ```bash
-torchrun --nproc-per-node=8 inference/generate.py \
-    --ckpt-path      /data/krave_weights \
-    --config         inference/configs/config_671B.json \
-    --interactive \
-    --temperature    0.7 \
-    --top-k          50 \
-    --top-p          0.9 \
-    --repetition-penalty 1.1 \
-    --max-new-tokens 512
+python main.py convert --hf-ckpt-path /path/to/hf --save-path /path/to/output --model-parallel 8 --family deepseek
 ```
 
-### Interactive inference (Windows)
-
-```powershell
-torchrun --nproc-per-node=4 inference\generate.py `
-    --ckpt-path      C:\data\krave_weights `
-    --config         inference\configs\config_671B.json `
-    --interactive `
-    --temperature    0.7 `
-    --max-new-tokens 512
-```
-
-### Batch inference
-
+### Train a Model
 ```bash
-torchrun --nproc-per-node=8 inference/generate.py \
-    --ckpt-path    /data/krave_weights \
-    --config       inference/configs/config_671B.json \
-    --input-file   prompts.txt \
-    --max-new-tokens 256
+python main.py train \
+    --data ./data/train \
+    --config config_671B.json \
+    --output-dir ./checkpoints \
+    --batch-size 1 \
+    --grad-accum 32 \
+    --lr 3e-4 \
+    --max-steps 100000 \
+    --precision bf16 \
+    --parallel fsdp \
+    --optimizer adamw \
+    --scheduler cosine \
+    --mtp
 ```
 
-### CLI reference
-
+### Multi-GPU Training
 ```bash
-python main.py info                          # architecture info and full model catalogue
-python main.py check                         # dependency and GPU environment check
-python main.py configs                       # list configs with VRAM estimates
-python main.py configs -v                    # verbose — print full JSON config
-python main.py estimate config_671B.json     # VRAM breakdown per dtype and GPU count
-python main.py run --ckpt-path /data/w       # launch torchrun inference
-python main.py convert --hf-ckpt-path ...   # convert HuggingFace weights
+torchrun --nproc-per-node=8 main.py train \
+    --data ./data/train \
+    --parallel fsdp \
+    --precision bf16 \
+    --batch-size 1 \
+    --grad-accum 64
 ```
 
----
+### Alignment (DPO)
+```bash
+python main.py align --method dpo --beta 0.1 --loss-type sigmoid --lr 5e-7 --max-steps 10000
+```
 
-## 5. Supported Weight Sources
+### Evaluate
+```bash
+python main.py evaluate --tasks perplexity_test --data ./eval_data --metric perplexity --ckpt-path ./checkpoints/best
+```
 
-All models verified on HuggingFace (May 2025 – April 2026).
+### Run Inference
+```bash
+python main.py run --ckpt-path /path/to/weights --nproc 8
+```
 
-### DeepSeek — MIT License
-[huggingface.co/deepseek-ai](https://huggingface.co/deepseek-ai)
-
-| Model | Params | Type | Context |
-|---|---|---|---|
-| DeepSeek-V4-Pro | 1.6T / 49B active | MoE | 1M |
-| DeepSeek-V4-Flash | 284B / 13B active | MoE | 1M |
-| DeepSeek-V3.2-Speciale | 685B | MoE | Long |
-| DeepSeek-V3.2 | 685B | MoE | Long |
-| DeepSeek-V3 | 685B | MoE | 128K |
-
-### Qwen — Apache 2.0 License
-[huggingface.co/Qwen](https://huggingface.co/Qwen)
-
-| Model | Params | Type | Context |
-|---|---|---|---|
-| Qwen3.5-72B | 72B | Dense | 262K / 1M |
-| Qwen3-235B-A22B | 235B / 22B active | MoE | 128K |
-| Qwen3-32B | 32B | Dense | 128K |
-| Qwen3-30B-A3B | 30B / 3B active | MoE | 128K |
-| Qwen2.5-VL-72B-Instruct | 72B | Vision-Language | 128K |
-
-### Gemma — Apache 2.0 License
-[huggingface.co/google](https://huggingface.co/google)
-
-| Model | Params | Type | Context |
-|---|---|---|---|
-| gemma-4-31b-it | 31B | Dense | 256K |
-| gemma-4-26b-a4b-it | 26B / 4B active | MoE | 256K |
-| gemma-4-e4b-it | 4B | Dense (edge) | 128K |
-| gemma-3-27b-it | 27B | Dense | 128K |
-| gemma-3-12b-it | 12B | Dense | 128K |
-
-### LLaMA — Llama 4 Community License
-[huggingface.co/meta-llama](https://huggingface.co/meta-llama)
-
-| Model | Params | Type | Context |
-|---|---|---|---|
-| Llama-4-Scout-17B-16E | 17B active / ~109B total | MoE, 16 experts | 10M |
-| Llama-4-Maverick-17B-128E | 17B active / ~400B total | MoE, 128 experts | 128K |
-| Llama-4-Behemoth | 288B active | MoE | TBD |
-| Llama-3.3-70B-Instruct | 70B | Dense | 128K |
-
-### Mistral — Apache 2.0 / Mistral License
-[huggingface.co/mistralai](https://huggingface.co/mistralai)
-
-| Model | Params | Type | Context |
-|---|---|---|---|
-| Mistral-Large-3-675B | 675B / 41B active | MoE | 256K |
-| Mistral-Medium-3.5-128B | 128B | Dense | 256K |
-| Mistral-Small-3.2-24B | 24B | Dense | 128K |
-| Magistral-Small-24B | 24B | Dense | 128K |
-
-### Phi — MIT License
-[huggingface.co/microsoft](https://huggingface.co/microsoft)
-
-| Model | Params | Type | Context |
-|---|---|---|---|
-| Phi-4-reasoning-plus | 14B | Dense | 32K |
-| Phi-4-reasoning | 14B | Dense | 32K |
-| phi-4 | 14B | Dense | 16K |
-| Phi-4-multimodal-instruct | 5.6B | Multimodal | 128K |
-| Phi-4-mini-instruct | 3.8B | Dense | 128K |
-| Phi-4-mini-reasoning | 3.8B | Dense | 32K |
-
----
-
-## 6. Inference Frameworks
-
-| Framework | Precision | Notes |
-|---|---|---|
-| [SGLang](https://github.com/sgl-project/sglang) | BF16 / FP8 | Multi-node tensor parallelism, radix cache |
-| [LMDeploy](https://github.com/InternLM/lmdeploy) | FP8 / BF16 | Offline and online serving, turbomind engine |
-| [vLLM](https://github.com/vllm-project/vllm) | FP8 / BF16 | Paged attention, tensor and pipeline parallelism |
-| [TensorRT-LLM](https://github.com/NVIDIA/TensorRT-LLM) | BF16 / INT4 | NVIDIA optimised, inflight batching |
-| [LightLLM](https://github.com/ModelTC/lightllm) | FP8 / BF16 | Single and multi-node token attention |
-
----
-
-## 7. Python API
+### Python API
 
 ```python
-from engine import KraveEngine, GenerationConfig
+from engine import KiliEngine, GenerationConfig
 
-cfg = GenerationConfig(
-    max_new_tokens     = 512,
-    temperature        = 0.7,
-    top_k              = 50,
-    top_p              = 0.9,
-    repetition_penalty = 1.1,
+engine = KiliEngine(
+    ckpt_path="/path/to/weights",
+    config="inference/configs/config_671B.json",
+    weight_family="deepseek",
 )
+response = engine.generate("Explain quantum computing")
 
-with KraveEngine(
-    ckpt_path     = "/data/krave_weights",
-    config        = "inference/configs/config_671B.json",
-    weight_family = "deepseek",
-    dtype         = "bf16",
-) as engine:
-
-    reply = engine.generate("Explain MoE routing.", cfg)
-    print(reply)
-
-    for chunk in engine.stream("Write a haiku about entropy.", cfg):
-        print(chunk, end="", flush=True)
-
-    replies = engine.generate_batch(["Hello", "What is 2+2?"], cfg)
-
-    engine.chat(cfg, system_prompt="You are a helpful AI assistant.")
+for chunk in engine.stream("Write a poem about AI"):
+    print(chunk, end="", flush=True)
 ```
-
-### Factory shorthand
 
 ```python
-from engine import load_engine
+from tokenizer.core import KiliTokenizer
+from tokenizer.trainer import TokenizerTrainer, TrainerConfig
 
-engine = load_engine("/data/krave_weights", weight_family="qwen", dtype="fp8")
-print(engine.generate("Summarise the Qwen3 paper."))
-engine.unload()
+trainer = TokenizerTrainer(TrainerConfig(vocab_size=128000, mode=TokenizerMode.BPE))
+trainer.feed_directory("./corpus")
+tokenizer = trainer.train()
+tokenizer.save("./my_tokenizer")
+
+ids = tokenizer.encode("Hello, world!")
+text = tokenizer.decode(ids)
 ```
 
----
+```python
+from training.trainer import KiliTrainer
+from training.config import TrainConfig
 
-## 8. Project Structure
+config = TrainConfig(
+    train_data=["./data"],
+    max_steps=50000,
+    learning_rate=3e-4,
+    precision=Precision.BF16,
+    parallel_mode=ParallelMode.FSDP,
+    mtp_enabled=True,
+)
+trainer = KiliTrainer(model, config, dataloader)
+trainer.train()
+```
+
+## Hardware Requirements
+
+| Setup               | VRAM         | Notes                        |
+|---------------------|-------------|------------------------------|
+| Minimum             | 8x A100 80GB | BF16 inference              |
+| Recommended         | 8x H100 80GB | FP8 training + inference    |
+| Full pre-training   | 2+ nodes     | 16x H100 80GB, FSDP/3D     |
+
+## Project Structure
 
 ```
-krave-4/
-├── main.py                      CLI: info / check / configs / estimate / run / convert
-├── engine.py                    Python API: KraveEngine, GenerationConfig, load_engine()
+Kili 2.1 Flash/
+├── main.py                 CLI entry point
+├── engine.py               High-level inference API
 ├── inference/
-│   ├── model.py                 Transformer, MLA, MoE, Gate, RMSNorm
-│   ├── kernel.py                Triton FP8 GEMM, act_quant, weight_dequant
-│   ├── generate.py              Distributed inference entrypoint (torchrun)
-│   ├── sampler.py               Top-k / top-p / repetition-penalty / streaming
-│   ├── convert.py               HuggingFace to Krave weight conversion (6 families)
-│   ├── fp8_cast_bf16.py         FP8 to BF16 weight casting utility
-│   └── configs/
-│       ├── config_16B.json
-│       ├── config_236B.json
-│       ├── config_671B.json
-│       └── config_v3.1.json
-└── README.md
+│   ├── model.py            MoE Transformer architecture
+│   ├── kernel.py           FP8 Triton GEMM kernels
+│   ├── generate.py         Generation loop
+│   ├── sampler.py          Sampling strategies
+│   ├── convert.py          Weight conversion
+│   └── configs/            Model configuration JSONs
+├── tokenizer/
+│   ├── core.py             KiliTokenizer (BPE/Unigram/Hybrid)
+│   ├── trainer.py          TokenizerTrainer
+│   ├── vocab.py            Vocabulary with binary serialization
+│   └── normalizer.py       Unicode normalization pipeline
+├── training/
+│   ├── trainer.py          KiliTrainer (distributed training loop)
+│   ├── config.py           TrainConfig dataclass
+│   ├── optimizer.py        AdamW, Lion, Adafactor, SGD
+│   ├── scheduler.py        Cosine, WSD, InverseSqrt, etc.
+│   ├── data.py             Dataset, streaming, collation
+│   ├── loss.py             CE, MTP, KL, distillation, load balancing
+│   └── checkpoint.py       Checkpoint manager with safetensors export
+├── scaling/
+│   ├── parallel.py         TP/PP/DP/EP group init, TensorParallelLinear
+│   ├── memory.py           Memory tracking, estimation, grad checkpointing
+│   └── offload.py          CPU/NVMe offloading with async prefetch
+├── alignment/
+│   ├── dpo.py              DPO trainer (sigmoid/hinge/IPO)
+│   └── reward.py           Reward model and trainer
+├── evaluation/
+│   ├── harness.py          EvalHarness with perplexity/generation/classification
+│   └── metrics.py          BLEU, ROUGE-L, F1, exact match, pass@k, BPB
+└── requirements.txt
 ```
 
----
+## License
 
-## 9. License
-
-This repository is licensed under the **MIT License**.
-Each supported weight family carries its own license. See the HuggingFace model cards linked above.
-# Krave-4
+MIT

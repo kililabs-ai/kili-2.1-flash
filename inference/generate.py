@@ -85,7 +85,7 @@ def main(
     tokenizer = AutoTokenizer.from_pretrained(ckpt_path)
 
     _log("Running architecture warm-up pass...")
-    _dummy        = tokenizer.encode("Krave")
+    _dummy        = tokenizer.encode("Kili")
     _dummy_tokens = torch.tensor([_dummy], dtype=torch.long, device="cuda")
     with torch.inference_mode():
         model.forward(_dummy_tokens, 0)
@@ -120,7 +120,7 @@ def main(
         if system_prompt and rank == 0:
             messages.append({"role": "system", "content": system_prompt})
 
-        _print("\n  Krave 4 — Interactive Inference")
+        _print("\n  Kili 2.1 Flash — Interactive Inference")
         _print("  Commands: /exit  /clear  /tokens  /help")
         _print("  " + "─" * 60 + "\n")
 
@@ -205,7 +205,7 @@ if __name__ == "__main__":
     from model import ModelArgs, Transformer
     from sampler import sample_tokens
 
-    parser = ArgumentParser(description="Krave 4 — distributed inference entrypoint")
+    parser = ArgumentParser(description="Kili 2.1 Flash — distributed inference entrypoint")
     parser.add_argument("--ckpt-path",          type=str,   required=True)
     parser.add_argument("--config",             type=str,   required=True)
     parser.add_argument("--input-file",         type=str,   default="")

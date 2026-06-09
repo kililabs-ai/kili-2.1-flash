@@ -125,7 +125,7 @@ def estimate_vram_gb(config: dict, dtype: str = "bf16") -> float:
     return round(total * bpp / 1e9, 1)
 
 
-class KraveEngine:
+class KiliEngine:
 
     def __init__(
         self,
@@ -155,7 +155,7 @@ class KraveEngine:
         if weight_family and weight_family not in WEIGHT_FAMILIES:
             raise ValueError(f"Unknown weight_family '{weight_family}'. Known: {', '.join(WEIGHT_FAMILIES)}")
 
-    def __enter__(self) -> "KraveEngine":
+    def __enter__(self) -> "KiliEngine":
         return self
 
     def __exit__(self, *_) -> None:
@@ -331,7 +331,7 @@ class KraveEngine:
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
 
-        print("\n  Krave 4 — Interactive Chat")
+        print("\n  Kili 2.1 Flash — Interactive Chat")
         print("  Commands: /exit  /clear  /info  /config")
         print("  " + "─" * 60 + "\n")
 
@@ -378,7 +378,7 @@ class KraveEngine:
         tokens     = self._encode(messages)
         out_tokens = self._run_generate([tokens], cfg)
         reply      = self._decode(out_tokens[0])
-        print(f"\nKrave: {reply}\n")
+        print(f"\nKili: {reply}\n")
         return reply
 
 
@@ -388,14 +388,14 @@ def load_engine(
     weight_family: Optional[str] = None,
     dtype:         str           = "bf16",
     **kwargs,
-) -> KraveEngine:
-    engine = KraveEngine(ckpt_path=ckpt_path, config=config, weight_family=weight_family, dtype=dtype, **kwargs)
+) -> KiliEngine:
+    engine = KiliEngine(ckpt_path=ckpt_path, config=config, weight_family=weight_family, dtype=dtype, **kwargs)
     engine._load()
     return engine
 
 
 if __name__ == "__main__":
-    print("Krave 4 Engine — available weight families:\n")
+    print("Kili 2.1 Flash Engine — available weight families:\n")
     for family, info in WEIGHT_FAMILIES.items():
         print(f"  [{family}]  {info['description']}")
         for m in info["models"]:
