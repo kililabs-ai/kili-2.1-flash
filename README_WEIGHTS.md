@@ -1,8 +1,8 @@
-# Krave 2.5 — Weight File Documentation
+# Kili 2.1 Flash — Weight File Documentation
 
 ## New Fields in `config.json`
 
-- **model_type**: Specifies the model type (`krave_2_5`).
+- **model_type**: Specifies the model type (`kili_2_1_flash`).
 - **num_nextn_predict_layers**: Indicates the number of Multi-Token Prediction (MTP) Modules. The released weights include **1 MTP Module**.
 - **quantization_config**: Describes the configuration for FP8 quantization.
 
@@ -10,7 +10,7 @@
 
 ## Weight Structure Overview
 
-The Krave 2.5 weight file consists of two main components: **Main Model Weights** and **MTP Modules**.
+The Kili 2.1 Flash weight file consists of two main components: **Main Model Weights** and **MTP Modules**.
 
 ### 1. Main Model Weights
 
@@ -59,7 +59,7 @@ The Krave 2.5 weight file consists of two main components: **Main Model Weights*
 
 ## FP8 Weight Documentation
 
-Krave 2.5 natively supports FP8 weight format with 128x128 block scaling.
+Kili 2.1 Flash natively supports FP8 weight format with 128x128 block scaling.
 
 ### FP8 Configuration
 

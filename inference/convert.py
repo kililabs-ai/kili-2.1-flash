@@ -219,7 +219,7 @@ def main(
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser(description="Convert HuggingFace weights to Krave tensor-parallel format.")
+    parser = ArgumentParser(description="Convert HuggingFace weights to Kili tensor-parallel format.")
     parser.add_argument("--hf-ckpt-path",   type=str, required=True)
     parser.add_argument("--save-path",       type=str, required=True)
     parser.add_argument("--n-experts",       type=int, default=0)

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)-8s %(message)s", datefmt="%H:%M:%S")
-log = logging.getLogger("krave")
+log = logging.getLogger("kili")
 
 BANNER = r"""
  ██╗  ██╗██████╗  █████╗ ██╗   ██╗███████╗    ██╗  ██╗
@@ -22,7 +22,7 @@ BANNER = r"""
  ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝  ╚═╝  ╚═══╝  ╚══════╝         ╚═╝
 """
 
-REPO = "https://github.com/kraveorg/krave-4"
+REPO = "https://github.com/kililabs-ai/KRAVE-4"
 
 SUPPORTED_WEIGHTS = {
     "DeepSeek": {
@@ -347,10 +347,233 @@ def cmd_convert(args: argparse.Namespace) -> None:
     sys.exit(result.returncode)
 
 
+def cmd_train(args: argparse.Namespace) -> None:
+    from training.config import TrainConfig, Precision, ParallelMode, OptimizerType, SchedulerType
+
+    config = TrainConfig(
+        model_config=args.config or str(CONFIG_DIR / "config_671B.json"),
+        output_dir=args.output_dir,
+        run_name=args.run_name,
+        train_data=args.data.split(","),
+        eval_data=args.eval_data,
+        max_seq_len=args.max_seq_len,
+        batch_size=args.batch_size,
+        gradient_accumulation_steps=args.grad_accum,
+        max_steps=args.max_steps,
+        warmup_steps=args.warmup_steps,
+        learning_rate=args.lr,
+        weight_decay=args.weight_decay,
+        max_grad_norm=args.max_grad_norm,
+        precision=Precision(args.precision),
+        parallel_mode=ParallelMode(args.parallel),
+        optimizer=OptimizerType(args.optimizer),
+        scheduler=SchedulerType(args.scheduler),
+        gradient_checkpointing=not args.no_grad_ckpt,
+        mtp_enabled=args.mtp,
+        mtp_depth=args.mtp_depth,
+        seed=args.seed,
+        resume_from=args.resume,
+        weight_family=args.family,
+    )
+    config.validate()
+
+    log.info("Training config: %s", vars(config))
+
+    import torch
+    from model import ModelArgs, Transformer
+
+    cfg_path = Path(config.model_config)
+    if not cfg_path.exists():
+        cfg_path = CONFIG_DIR / config.model_config
+    model_cfg = json.loads(cfg_path.read_text())
+    model_args = ModelArgs(**model_cfg)
+
+    with torch.device("meta"):
+        model = Transformer(model_args)
+
+    from training.data import TrainDataset, StreamingDataset, build_dataloader
+    from training.trainer import KiliTrainer
+
+    if config.streaming:
+        dataset = StreamingDataset(config.train_data, max_seq_len=config.max_seq_len)
+    else:
+        dataset = TrainDataset(config.train_data[0], max_seq_len=config.max_seq_len)
+
+    tokenizer = None
+    tokenizer_path = Path(args.tokenizer_path) if args.tokenizer_path else None
+    if tokenizer_path and tokenizer_path.exists():
+        from tokenizer.core import KiliTokenizer
+        tokenizer = KiliTokenizer.load(str(tokenizer_path))
+    else:
+        try:
+            from transformers import AutoTokenizer
+            tokenizer = AutoTokenizer.from_pretrained(args.ckpt_path or ".")
+        except Exception:
+            log.warning("No tokenizer found. Using default collation.")
+
+    dataloader = build_dataloader(dataset, tokenizer, config)
+
+    eval_dataloader = None
+    if config.eval_data:
+        eval_dataset = TrainDataset(config.eval_data, max_seq_len=config.max_seq_len)
+        eval_dataloader = build_dataloader(eval_dataset, tokenizer, config, shuffle=False)
+
+    trainer = KiliTrainer(
+        model=model,
+        config=config,
+        train_dataloader=dataloader,
+        eval_dataloader=eval_dataloader,
+        tokenizer=tokenizer,
+    )
+    trainer.train()
+
+
+def cmd_tokenizer(args: argparse.Namespace) -> None:
+    from tokenizer.core import KiliTokenizer, TokenizerConfig, TokenizerMode
+    from tokenizer.trainer import TokenizerTrainer, TrainerConfig
+
+    if args.action == "train":
+        mode = TokenizerMode(args.mode)
+        trainer_config = TrainerConfig(
+            vocab_size=args.vocab_size,
+            min_frequency=args.min_freq,
+            mode=mode,
+            split_pattern=args.split_pattern,
+            chat_template=args.chat_template,
+        )
+        trainer = TokenizerTrainer(trainer_config)
+
+        for data_path in args.data.split(","):
+            path = Path(data_path)
+            if path.is_dir():
+                trainer.feed_directory(str(path))
+            elif path.is_file():
+                trainer.feed_file(str(path))
+            else:
+                log.warning("Data path not found: %s", data_path)
+
+        tokenizer = trainer.train()
+        tokenizer.save(args.output)
+        log.info("Tokenizer saved to %s (vocab_size=%d)", args.output, tokenizer.vocab_size)
+        print(f"\n  Tokenizer trained and saved to: {args.output}")
+        print(f"  Vocab size: {tokenizer.vocab_size}")
+        print(f"  Mode: {mode.value}")
+
+    elif args.action == "test":
+        tokenizer = KiliTokenizer.load(args.path)
+        text = args.text or "Hello, this is a test of the Kili tokenizer."
+        ids = tokenizer.encode(text)
+        decoded = tokenizer.decode(ids)
+        print(f"\n  Input:    {text}")
+        print(f"  Tokens:   {ids}")
+        print(f"  Count:    {len(ids)}")
+        print(f"  Decoded:  {decoded}")
+        print(f"  Stats:    {tokenizer.get_stats()}")
+
+    elif args.action == "info":
+        tokenizer = KiliTokenizer.load(args.path)
+        stats = tokenizer.get_stats()
+        print(f"\n  Tokenizer Info: {args.path}")
+        for k, v in stats.items():
+            print(f"    {k:<20}: {v}")
+
+
+def cmd_align(args: argparse.Namespace) -> None:
+    if args.method == "dpo":
+        from alignment.dpo import DPOTrainer, DPOConfig
+        from training.config import Precision
+
+        dpo_config = DPOConfig(
+            beta=args.beta,
+            loss_type=args.loss_type,
+            learning_rate=args.lr,
+            batch_size=args.batch_size,
+            max_steps=args.max_steps,
+            warmup_steps=args.warmup_steps,
+            output_dir=args.output_dir,
+            precision=Precision(args.precision),
+        )
+        log.info("DPO alignment: %s", vars(dpo_config))
+        log.info("DPO training requires model, reference model, and preference dataset.")
+        log.info("Use the DPOTrainer API directly for full control.")
+
+    elif args.method == "reward":
+        from alignment.reward import RewardTrainer, RewardConfig
+
+        reward_config = RewardConfig(
+            learning_rate=args.lr,
+            batch_size=args.batch_size,
+            max_steps=args.max_steps,
+            output_dir=args.output_dir,
+        )
+        log.info("Reward model training: %s", vars(reward_config))
+        log.info("Use the RewardTrainer API directly for full control.")
+
+
+def cmd_evaluate(args: argparse.Namespace) -> None:
+    from evaluation.harness import EvalHarness, EvalConfig, EvalTask
+
+    tasks = []
+    for task_name in args.tasks.split(","):
+        task_name = task_name.strip()
+        task = EvalTask(
+            name=task_name,
+            data_path=args.data,
+            metric=args.metric,
+            max_seq_len=args.max_seq_len,
+            n_samples=args.n_samples,
+        )
+        tasks.append(task)
+
+    eval_config = EvalConfig(
+        tasks=tasks,
+        batch_size=args.batch_size,
+        max_seq_len=args.max_seq_len,
+        output_dir=args.output_dir,
+        device=args.device,
+        precision=args.precision,
+    )
+
+    log.info("Evaluation config: tasks=%s metric=%s", args.tasks, args.metric)
+
+    import torch
+    from model import ModelArgs, Transformer
+
+    cfg_path = Path(args.config) if args.config else CONFIG_DIR / "config_671B.json"
+    model_cfg = json.loads(cfg_path.read_text())
+    model_args = ModelArgs(**model_cfg)
+
+    tokenizer = None
+    tokenizer_path = Path(args.tokenizer_path) if args.tokenizer_path else None
+    if tokenizer_path and tokenizer_path.exists():
+        from tokenizer.core import KiliTokenizer
+        tokenizer = KiliTokenizer.load(str(tokenizer_path))
+    else:
+        try:
+            from transformers import AutoTokenizer
+            tokenizer = AutoTokenizer.from_pretrained(args.ckpt_path or ".")
+        except Exception:
+            log.error("No tokenizer available. Provide --tokenizer-path or --ckpt-path.")
+            sys.exit(1)
+
+    with torch.device(args.device):
+        model = Transformer(model_args)
+
+    if args.ckpt_path:
+        from safetensors.torch import load_model
+        load_model(model, args.ckpt_path)
+
+    model.eval()
+    harness = EvalHarness(model, tokenizer, eval_config)
+    results = harness.evaluate()
+    print(harness.summary())
+    harness.save_results()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="krave",
-        description="Krave 4 — Open-source MoE LLM inference stack",
+        prog="kili",
+        description="Kili 2.1 Flash — Open-source MoE LLM framework: train, align, evaluate, and deploy frontier models",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"  Documentation: {REPO}",
     )
@@ -380,23 +603,99 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--repetition-penalty",  type=float, default=1.1)
     p_run.add_argument("--system-prompt",       default="")
 
-    p_conv = sub.add_parser("convert",  help="Convert HuggingFace weights to Krave format")
+    p_conv = sub.add_parser("convert",  help="Convert HuggingFace weights to Kili format")
     p_conv.add_argument("--hf-ckpt-path",   required=True)
     p_conv.add_argument("--save-path",       required=True)
     p_conv.add_argument("--n-experts",       type=int, default=0)
     p_conv.add_argument("--model-parallel",  type=int, required=True)
     p_conv.add_argument("--family", choices=["deepseek", "qwen", "llama", "gemma", "mistral", "phi"], default=None)
 
+    p_train = sub.add_parser("train", help="Train a frontier LLM from scratch or fine-tune")
+    p_train.add_argument("--config",          default=None)
+    p_train.add_argument("--data",            required=True)
+    p_train.add_argument("--eval-data",       default=None)
+    p_train.add_argument("--output-dir",      default="./checkpoints")
+    p_train.add_argument("--run-name",        default="kili_run")
+    p_train.add_argument("--ckpt-path",       default=None)
+    p_train.add_argument("--tokenizer-path",  default=None)
+    p_train.add_argument("--max-seq-len",     type=int, default=4096)
+    p_train.add_argument("--batch-size",      type=int, default=1)
+    p_train.add_argument("--grad-accum",      type=int, default=32)
+    p_train.add_argument("--max-steps",       type=int, default=100000)
+    p_train.add_argument("--warmup-steps",    type=int, default=2000)
+    p_train.add_argument("--lr",              type=float, default=3e-4)
+    p_train.add_argument("--weight-decay",    type=float, default=0.1)
+    p_train.add_argument("--max-grad-norm",   type=float, default=1.0)
+    p_train.add_argument("--precision",       default="bf16", choices=["bf16", "fp16", "fp32", "fp8"])
+    p_train.add_argument("--parallel",        default="fsdp", choices=["none", "ddp", "fsdp", "tensor", "pipeline", "full_3d"])
+    p_train.add_argument("--optimizer",       default="adamw", choices=["adamw", "lion", "adafactor", "sgd"])
+    p_train.add_argument("--scheduler",       default="cosine", choices=["cosine", "linear", "constant", "wsd", "one_cycle", "inverse_sqrt"])
+    p_train.add_argument("--no-grad-ckpt",    action="store_true")
+    p_train.add_argument("--mtp",             action="store_true")
+    p_train.add_argument("--mtp-depth",       type=int, default=2)
+    p_train.add_argument("--seed",            type=int, default=42)
+    p_train.add_argument("--resume",          default=None)
+    p_train.add_argument("--family",          default=None)
+
+    p_tok = sub.add_parser("tokenizer", help="Train, test, or inspect a Kili tokenizer")
+    tok_sub = p_tok.add_subparsers(dest="action", metavar="<action>")
+    tok_sub.required = True
+
+    p_tok_train = tok_sub.add_parser("train", help="Train a new tokenizer on data")
+    p_tok_train.add_argument("--data",            required=True)
+    p_tok_train.add_argument("--output",          default="./tokenizer_output")
+    p_tok_train.add_argument("--vocab-size",      type=int, default=128000)
+    p_tok_train.add_argument("--min-freq",        type=int, default=2)
+    p_tok_train.add_argument("--mode",            default="bpe", choices=["bpe", "unigram", "hybrid"])
+    p_tok_train.add_argument("--split-pattern",   default="gpt4")
+    p_tok_train.add_argument("--chat-template",   default="chatml")
+
+    p_tok_test = tok_sub.add_parser("test", help="Test a trained tokenizer")
+    p_tok_test.add_argument("--path",   required=True)
+    p_tok_test.add_argument("--text",   default=None)
+
+    p_tok_info = tok_sub.add_parser("info", help="Show tokenizer stats")
+    p_tok_info.add_argument("--path",   required=True)
+
+    p_align = sub.add_parser("align", help="Alignment training (DPO, reward model)")
+    p_align.add_argument("--method",          default="dpo", choices=["dpo", "reward"])
+    p_align.add_argument("--beta",            type=float, default=0.1)
+    p_align.add_argument("--loss-type",       default="sigmoid", choices=["sigmoid", "hinge", "ipo"])
+    p_align.add_argument("--lr",              type=float, default=5e-7)
+    p_align.add_argument("--batch-size",      type=int, default=4)
+    p_align.add_argument("--max-steps",       type=int, default=10000)
+    p_align.add_argument("--warmup-steps",    type=int, default=100)
+    p_align.add_argument("--output-dir",      default="./align_checkpoints")
+    p_align.add_argument("--precision",       default="bf16")
+
+    p_eval = sub.add_parser("evaluate", help="Evaluate model on benchmarks")
+    p_eval.add_argument("--tasks",            required=True)
+    p_eval.add_argument("--data",             default=None)
+    p_eval.add_argument("--config",           default=None)
+    p_eval.add_argument("--ckpt-path",        default=None)
+    p_eval.add_argument("--tokenizer-path",   default=None)
+    p_eval.add_argument("--metric",           default="perplexity", choices=["perplexity", "accuracy", "bleu", "rouge", "generation", "classification"])
+    p_eval.add_argument("--max-seq-len",      type=int, default=4096)
+    p_eval.add_argument("--batch-size",       type=int, default=8)
+    p_eval.add_argument("--n-samples",        type=int, default=0)
+    p_eval.add_argument("--output-dir",       default="./eval_results")
+    p_eval.add_argument("--device",           default="cuda")
+    p_eval.add_argument("--precision",        default="bf16")
+
     return parser
 
 
 COMMAND_MAP = {
-    "info":     cmd_info,
-    "check":    cmd_check,
-    "configs":  cmd_configs,
-    "estimate": cmd_estimate,
-    "run":      cmd_run,
-    "convert":  cmd_convert,
+    "info":      cmd_info,
+    "check":     cmd_check,
+    "configs":   cmd_configs,
+    "estimate":  cmd_estimate,
+    "run":       cmd_run,
+    "convert":   cmd_convert,
+    "train":     cmd_train,
+    "tokenizer": cmd_tokenizer,
+    "align":     cmd_align,
+    "evaluate":  cmd_evaluate,
 }
 
 
